@@ -1,0 +1,19 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "AI Blueprint MCP",
+	"Description": "Editor-only local JSON tool layer for AI-assisted Blueprint asset and graph edits.",
+	"Category": "Editor",
+	"CreatedBy": "AAA58",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"IsBetaVersion": true,
+	"Modules": [
+		{
+			"Name": "AIBlueprintMCP",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	]
+}

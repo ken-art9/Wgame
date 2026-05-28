@@ -1,0 +1,620 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+
+#include "TwinStickCharacter.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimSequenceBase.h"
+#include "GameFramework/SpringArmComponent.h"
+#include "Camera/CameraComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "EnhancedInputComponent.h"
+#include "InputAction.h"
+#include "TwinStickGameMode.h"
+#include "TwinStickAoEAttack.h"
+#include "TwinStickProjectile.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
+#include "UObject/ConstructorHelpers.h"
+
+ATwinStickCharacter::ATwinStickCharacter()
+{
+ 	PrimaryActorTick.bCanEverTick = true;
+
+	// create the spring arm
+	SpringArm = CreateDefaultSubobject<USpringArmComponent>(TEXT("Spring Arm"));
+	SpringArm->SetupAttachment(RootComponent);
+
+	SpringArm->SetRelativeRotation(FRotator(-50.0f, 0.0f, 0.0f));
+
+	SpringArm->TargetArmLength = 2200.0f;
+	SpringArm->bDoCollisionTest = false;
+	SpringArm->bInheritYaw = false;
+	SpringArm->bEnableCameraLag = true;
+	SpringArm->CameraLagSpeed = 0.5f;
+
+	// create the camera
+	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
+	Camera->SetupAttachment(SpringArm);
+
+	Camera->SetFieldOfView(75.0f);
+
+	// configure the character movement
+	bUseControllerRotationYaw = false;
+	GetCharacterMovement()->GravityScale = 1.5f;
+	GetCharacterMovement()->JumpZVelocity = 700.0f;
+	GetCharacterMovement()->AirControl = 0.35f;
+	GetCharacterMovement()->MaxAcceleration = 1000.0f;
+	GetCharacterMovement()->BrakingFrictionFactor = 1.0f;
+	GetCharacterMovement()->bCanWalkOffLedges = false;
+	GetCharacterMovement()->bOrientRotationToMovement = false;
+	GetCharacterMovement()->RotationRate = FRotator(0.0f, 640.0f, 0.0f);
+	GetCharacterMovement()->bConstrainToPlane = false;
+	GetCharacterMovement()->bSnapToPlaneAtStart = false;
+
+	static ConstructorHelpers::FObjectFinder<UInputAction> JumpActionAsset(TEXT("/Game/Variant_TwinStick/Input/Actions/IA_Action_Jump.IA_Action_Jump"));
+	if (JumpActionAsset.Succeeded())
+	{
+		JumpAction = JumpActionAsset.Object;
+	}
+
+	static ConstructorHelpers::FObjectFinder<UInputAction> AttackActionAsset(TEXT("/Game/Variant_TwinStick/Input/Actions/IA_Action_Attack.IA_Action_Attack"));
+	if (AttackActionAsset.Succeeded())
+	{
+		AttackAction = AttackActionAsset.Object;
+	}
+
+	static ConstructorHelpers::FObjectFinder<UAnimSequenceBase> GroundAttackAnimationAsset(TEXT("/Game/Characters/Linnai/Anim/CommonAnim/AM_Attack01.AM_Attack01"));
+	if (GroundAttackAnimationAsset.Succeeded())
+	{
+		GroundAttackAnimation = GroundAttackAnimationAsset.Object;
+	}
+
+	static ConstructorHelpers::FObjectFinder<UAnimSequenceBase> AirAttackAnimationAsset(TEXT("/Game/Characters/Linnai/Anim/CommonAnim/AM_AirAttack_Start.AM_AirAttack_Start"));
+	if (AirAttackAnimationAsset.Succeeded())
+	{
+		AirAttackAnimation = AirAttackAnimationAsset.Object;
+	}
+}
+
+void ATwinStickCharacter::BeginPlay()
+{
+	Super::BeginPlay();
+	
+	GroundMaxWalkSpeed = GetCharacterMovement()->MaxWalkSpeed;
+
+	// update the items count
+	UpdateItems();
+}
+
+void ATwinStickCharacter::EndPlay(EEndPlayReason::Type EndPlayReason)
+{
+	Super::EndPlay(EndPlayReason);
+
+	/** Clear the autofire timer */
+	GetWorld()->GetTimerManager().ClearTimer(AutoFireTimer);
+}
+
+void ATwinStickCharacter::NotifyControllerChanged()
+{
+	Super::NotifyControllerChanged();
+
+	// set the player controller reference
+	PlayerController = Cast<APlayerController>(GetController());
+}
+
+void ATwinStickCharacter::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+
+	UpdateJumpMoveSpeedLimit();
+
+	// get the current rotation
+	const FRotator OldRotation = GetActorRotation();
+
+	const FRotator TargetRot = FRotator(OldRotation.Pitch, AimAngle, OldRotation.Roll);
+	const FRotator NewRotation = FMath::RInterpTo(OldRotation, TargetRot, DeltaTime, AimRotationInterpSpeed);
+	SetActorRotation(FRotator(OldRotation.Pitch, NewRotation.Yaw, OldRotation.Roll));
+}
+
+void ATwinStickCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+	Super::SetupPlayerInputComponent(PlayerInputComponent);
+
+	// set up the enhanced input action bindings
+	if (UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent))
+	{
+
+		EnhancedInputComponent->BindAction(MoveAction, ETriggerEvent::Triggered, this, &ATwinStickCharacter::Move);
+		EnhancedInputComponent->BindAction(MoveAction, ETriggerEvent::Completed, this, &ATwinStickCharacter::MoveCompleted);
+		EnhancedInputComponent->BindAction(MoveAction, ETriggerEvent::Canceled, this, &ATwinStickCharacter::MoveCompleted);
+		if (ensureMsgf(JumpAction, TEXT("JumpAction is not assigned on TwinStickCharacter.")))
+		{
+			EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Started, this, &ATwinStickCharacter::JumpStarted);
+			EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Completed, this, &ATwinStickCharacter::JumpCompleted);
+			EnhancedInputComponent->BindAction(JumpAction, ETriggerEvent::Canceled, this, &ATwinStickCharacter::JumpCompleted);
+		}
+		EnhancedInputComponent->BindAction(StickAimAction, ETriggerEvent::Triggered, this, &ATwinStickCharacter::StickAim);
+		EnhancedInputComponent->BindAction(DashAction, ETriggerEvent::Triggered, this, &ATwinStickCharacter::Dash);
+		if (ensureMsgf(AttackAction, TEXT("AttackAction is not assigned on TwinStickCharacter.")))
+		{
+			EnhancedInputComponent->BindAction(AttackAction, ETriggerEvent::Started, this, &ATwinStickCharacter::Attack);
+		}
+		EnhancedInputComponent->BindAction(AoEAction, ETriggerEvent::Triggered, this, &ATwinStickCharacter::AoEAttack);
+
+	}
+}
+
+void ATwinStickCharacter::Move(const FInputActionValue& Value)
+{
+	// save the input vector
+	FVector2D InputVector = Value.Get<FVector2D>();
+
+	// route the input
+	DoMove(InputVector.X, InputVector.Y);
+}
+
+void ATwinStickCharacter::MoveCompleted(const FInputActionValue& /*Value*/)
+{
+	CurrentMoveInput = FVector2D::ZeroVector;
+}
+
+void ATwinStickCharacter::JumpStarted(const FInputActionValue& /*Value*/)
+{
+	DoJump();
+}
+
+void ATwinStickCharacter::JumpCompleted(const FInputActionValue& /*Value*/)
+{
+	DoStopJumping();
+}
+
+void ATwinStickCharacter::StickAim(const FInputActionValue& Value)
+{
+	// get the input vector
+	FVector2D InputVector = Value.Get<FVector2D>();
+
+	// route the input
+	DoAim(InputVector.X, InputVector.Y);
+}
+
+void ATwinStickCharacter::MouseAim(const FInputActionValue& /*Value*/)
+{
+}
+
+void ATwinStickCharacter::Dash(const FInputActionValue& Value)
+{
+	// route the input
+	DoDash();
+}
+
+void ATwinStickCharacter::Shoot(const FInputActionValue& Value)
+{
+	// route the input
+	DoShoot();
+}
+
+void ATwinStickCharacter::Attack(const FInputActionValue& Value)
+{
+	// route the input
+	DoAttack();
+}
+
+void ATwinStickCharacter::AoEAttack(const FInputActionValue& Value)
+{
+	// route the input
+	DoAoEAttack();
+}
+
+void ATwinStickCharacter::DoMove(float AxisX, float AxisY)
+{
+	// save the input
+	CurrentMoveInput.X = FMath::Clamp(AxisX, -1.0f, 1.0f);
+	CurrentMoveInput.Y = FMath::Clamp(AxisY, -1.0f, 1.0f);
+	const FVector2D WeightedMoveInput(CurrentMoveInput.X * 0.5f, CurrentMoveInput.Y * 1.5f);
+
+	// calculate the movement direction from player input
+	FRotator FlatRot = GetControlRotation();
+	FlatRot.Pitch = 0.0f;
+	FlatRot.Roll = 0.0f;
+
+	const FVector MoveDirection =
+		FlatRot.RotateVector(FVector::ForwardVector) * WeightedMoveInput.X +
+		FlatRot.RotateVector(FVector::RightVector) * WeightedMoveInput.Y;
+
+	if (!MoveDirection.IsNearlyZero())
+	{
+		const FVector NormalizedMoveDirection = MoveDirection.GetSafeNormal();
+		const float InputScale = FMath::Min(CurrentMoveInput.Size(), 1.0f);
+
+		AddMovementInput(NormalizedMoveDirection, InputScale);
+
+		LastMoveInput = CurrentMoveInput;
+		LastMoveWorldDirection = NormalizedMoveDirection;
+
+		// keyboard movement should turn the character toward the input direction
+		AimAngle = NormalizedMoveDirection.Rotation().Yaw;
+		bUsingMouse = false;
+	}
+}
+
+void ATwinStickCharacter::DoJump()
+{
+	Jump();
+}
+
+void ATwinStickCharacter::DoStopJumping()
+{
+	StopJumping();
+}
+
+void ATwinStickCharacter::DoAim(float /*AxisX*/, float /*AxisY*/)
+{
+	bUsingMouse = false;
+
+	// hide the mouse cursor
+	if (PlayerController)
+	{
+		PlayerController->SetShowMouseCursor(false);
+	}
+
+	// are we on autofire cooldown?
+	if (!bAutoFireActive)
+	{
+		// set ourselves on cooldown
+		bAutoFireActive = true;
+
+		// fire a projectile
+		DoShoot();
+
+		// schedule autofire cooldown reset
+		GetWorld()->GetTimerManager().SetTimer(AutoFireTimer, this, &ATwinStickCharacter::ResetAutoFire, AutoFireDelay, false);
+	}
+}
+
+void ATwinStickCharacter::DoDash()
+{
+	// calculate the launch impulse vector based on the last move input
+	FRotator FlatRot = GetControlRotation();
+	FlatRot.Pitch = 0.0f;
+	FlatRot.Roll = 0.0f;
+
+	const FVector2D WeightedMoveInput(LastMoveInput.X * 0.5f, LastMoveInput.Y * 1.5f);
+	const FVector LaunchDir = (
+		FlatRot.RotateVector(FVector::ForwardVector) * WeightedMoveInput.X +
+		FlatRot.RotateVector(FVector::RightVector) * WeightedMoveInput.Y
+	).GetSafeNormal();
+
+	// launch the character in the chosen direction
+	if (!LaunchDir.IsNearlyZero())
+	{
+		LastAnimDashTime = GetWorld()->GetTimeSeconds();
+		LaunchCharacter(LaunchDir * DashImpulse, true, false);
+	}
+}
+
+void ATwinStickCharacter::DoShoot()
+{
+	// get the actor transform
+	FTransform ProjectileTransform = GetActorTransform();
+
+	// apply the projectile spawn offset
+	FVector ProjectileLocation = ProjectileTransform.GetLocation() + ProjectileTransform.GetRotation().RotateVector(FVector::ForwardVector * ProjectileOffset);
+	ProjectileTransform.SetLocation(ProjectileLocation);
+
+	// ensure we don't spawn a projectile if it collides with a wall or other nearby obstacle
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::DontSpawnIfColliding;
+
+	ATwinStickProjectile* Projectile = GetWorld()->SpawnActor<ATwinStickProjectile>(ProjectileClass, ProjectileTransform, SpawnParams);
+	LastAnimShootTime = GetWorld()->GetTimeSeconds();
+}
+
+void ATwinStickCharacter::DoAttack()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	const float GameTime = World->GetTimeSeconds();
+	if (LastAttackInputTime >= 0.0f && GameTime - LastAttackInputTime <= AttackInputRepeatGuardTime)
+	{
+		return;
+	}
+
+	LastAttackInputTime = GameTime;
+	const bool bAirAttack = GetCharacterMovement() && GetCharacterMovement()->IsFalling();
+
+	bLastAttackWasInAir = bAirAttack;
+	LastAnimAttackTime = GameTime;
+
+	PlayAttackAnimation(bAirAttack);
+}
+
+void ATwinStickCharacter::DoAoEAttack()
+{
+	// do we have enough items to do an AoE attack?
+	if (Items > 0)
+	{
+		// get the game time
+		const float GameTime = GetWorld()->GetTimeSeconds();
+
+		// are we off AoE cooldown?
+		if (GameTime - LastAoETime > AoECooldownTime)
+		{
+			// save the new AoE time
+			LastAoETime = GameTime;
+			LastAnimAoETime = GameTime;
+
+			// spawn the AoE
+			ATwinStickAoEAttack* AoE = GetWorld()->SpawnActor<ATwinStickAoEAttack>(AoEAttackClass, GetActorTransform());
+
+			// decrease the number of items
+			--Items;
+
+			// update the items count
+			UpdateItems();
+		}
+	}
+}
+
+void ATwinStickCharacter::HandleDamage(float Damage, const FVector& DamageDirection)
+{
+	// calculate the knockback vector
+	FVector LaunchVector = DamageDirection;
+	LaunchVector.Z = 0.0f;
+
+	// apply knockback to the character
+	LaunchCharacter(LaunchVector * KnockbackStrength, true, true);
+	LastAnimHitTime = GetWorld()->GetTimeSeconds();
+
+	// pass control to BP
+	BP_Damaged();
+}
+
+float ATwinStickCharacter::GetAnimSpeed2D() const
+{
+	return GetVelocity().Size2D();
+}
+
+FVector2D ATwinStickCharacter::GetAnimMoveInput() const
+{
+	return CurrentMoveInput;
+}
+
+float ATwinStickCharacter::GetAnimMoveInputSize() const
+{
+	return FMath::Min(CurrentMoveInput.Size(), 1.0f);
+}
+
+bool ATwinStickCharacter::HasAnimMoveInput() const
+{
+	return GetAnimMoveInputSize() > AnimMoveInputThreshold;
+}
+
+bool ATwinStickCharacter::IsUsingMouseAim() const
+{
+	return bUsingMouse;
+}
+
+float ATwinStickCharacter::GetAnimAimYaw() const
+{
+	return AimAngle;
+}
+
+float ATwinStickCharacter::GetAnimMoveYaw() const
+{
+	if (LastMoveWorldDirection.IsNearlyZero())
+	{
+		return GetActorRotation().Yaw;
+	}
+
+	return LastMoveWorldDirection.Rotation().Yaw;
+}
+
+float ATwinStickCharacter::GetAnimYawDeltaToAim() const
+{
+	return FMath::FindDeltaAngleDegrees(GetActorRotation().Yaw, GetAnimAimYaw());
+}
+
+float ATwinStickCharacter::GetAnimYawDeltaToMove() const
+{
+	return FMath::FindDeltaAngleDegrees(GetActorRotation().Yaw, GetAnimMoveYaw());
+}
+
+bool ATwinStickCharacter::ShouldAnimTurnInPlace() const
+{
+	return !HasAnimMoveInput()
+		&& GetAnimSpeed2D() <= AnimMoveSpeedThreshold
+		&& FMath::Abs(GetAnimYawDeltaToAim()) >= AnimTurnInPlaceYawThreshold;
+}
+
+ETwinStickAnimTurnDirection ATwinStickCharacter::GetAnimTurnInPlaceDirection() const
+{
+	if (!ShouldAnimTurnInPlace())
+	{
+		return ETwinStickAnimTurnDirection::None;
+	}
+
+	return GetAnimYawDeltaToAim() >= 0.0f ? ETwinStickAnimTurnDirection::Right : ETwinStickAnimTurnDirection::Left;
+}
+
+bool ATwinStickCharacter::IsAnimDashing() const
+{
+	return WasAnimEventRecent(LastAnimDashTime);
+}
+
+bool ATwinStickCharacter::WasAnimShootingRecently() const
+{
+	return WasAnimEventRecent(LastAnimShootTime);
+}
+
+bool ATwinStickCharacter::WasAnimAttackingRecently() const
+{
+	return WasAnimEventRecent(LastAnimAttackTime);
+}
+
+bool ATwinStickCharacter::WasAnimGroundAttackingRecently() const
+{
+	return WasAnimAttackingRecently() && !bLastAttackWasInAir;
+}
+
+bool ATwinStickCharacter::WasAnimAirAttackingRecently() const
+{
+	return WasAnimAttackingRecently() && bLastAttackWasInAir;
+}
+
+bool ATwinStickCharacter::WasLastAttackInAir() const
+{
+	return bLastAttackWasInAir;
+}
+
+bool ATwinStickCharacter::WasAnimAoERecently() const
+{
+	return WasAnimEventRecent(LastAnimAoETime);
+}
+
+bool ATwinStickCharacter::WasAnimHitRecently() const
+{
+	return WasAnimEventRecent(LastAnimHitTime);
+}
+
+ETwinStickAnimLocomotionState ATwinStickCharacter::GetAnimLocomotionState() const
+{
+	if (ShouldAnimTurnInPlace())
+	{
+		return ETwinStickAnimLocomotionState::Turn;
+	}
+
+	const bool bHasMoveInput = HasAnimMoveInput();
+	const bool bHasMoveSpeed = GetAnimSpeed2D() > AnimMoveSpeedThreshold;
+
+	if (bHasMoveInput && !bHasMoveSpeed)
+	{
+		return ETwinStickAnimLocomotionState::Start;
+	}
+
+	if (bHasMoveSpeed)
+	{
+		return bHasMoveInput ? ETwinStickAnimLocomotionState::Move : ETwinStickAnimLocomotionState::Stop;
+	}
+
+	return ETwinStickAnimLocomotionState::Idle;
+}
+
+ETwinStickAnimOverlayState ATwinStickCharacter::GetAnimOverlayState() const
+{
+	if (WasAnimHitRecently())
+	{
+		return ETwinStickAnimOverlayState::Hit;
+	}
+
+	if (IsAnimDashing())
+	{
+		return ETwinStickAnimOverlayState::Dash;
+	}
+
+	if (WasAnimAoERecently())
+	{
+		return ETwinStickAnimOverlayState::AoE;
+	}
+
+	if (WasAnimAirAttackingRecently())
+	{
+		return ETwinStickAnimOverlayState::AirAttack;
+	}
+
+	if (WasAnimAttackingRecently())
+	{
+		return ETwinStickAnimOverlayState::Attack;
+	}
+
+	if (WasAnimShootingRecently())
+	{
+		return ETwinStickAnimOverlayState::Shoot;
+	}
+
+	return ETwinStickAnimOverlayState::None;
+}
+
+void ATwinStickCharacter::AddPickup()
+{
+	// increase the item count
+	++Items;
+
+	// update the items counter
+	UpdateItems();
+}
+
+void ATwinStickCharacter::UpdateItems()
+{
+	// update the game mode
+	if (ATwinStickGameMode* GM = Cast<ATwinStickGameMode>(GetWorld()->GetAuthGameMode()))
+	{
+		GM->ItemUsed(Items);
+	}
+}
+
+void ATwinStickCharacter::ResetAutoFire()
+{
+	// reset the autofire flag
+	bAutoFireActive = false;
+}
+
+void ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack)
+{
+	UAnimSequenceBase* AttackAnimation = bAirAttack ? AirAttackAnimation.Get() : GroundAttackAnimation.Get();
+	UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+
+	if (!AttackAnimation || !AnimInstance)
+	{
+		return;
+	}
+
+	AnimInstance->StopSlotAnimation(AttackBlendOutTime, AttackSlotName);
+	AnimInstance->PlaySlotAnimationAsDynamicMontage(
+		AttackAnimation,
+		AttackSlotName,
+		AttackBlendInTime,
+		AttackBlendOutTime,
+		AttackPlayRate,
+		1);
+}
+
+bool ATwinStickCharacter::WasAnimEventRecent(float EventTime) const
+{
+	const UWorld* World = GetWorld();
+	if (!World || EventTime < 0.0f)
+	{
+		return false;
+	}
+
+	return World->GetTimeSeconds() - EventTime <= AnimEventHoldTime;
+}
+
+void ATwinStickCharacter::UpdateJumpMoveSpeedLimit()
+{
+	UCharacterMovementComponent* Movement = GetCharacterMovement();
+	const bool bInAir = Movement->IsFalling();
+	const float AirMaxWalkSpeed = GroundMaxWalkSpeed * JumpMoveSpeedMultiplier;
+
+	Movement->MaxWalkSpeed = bInAir ? AirMaxWalkSpeed : GroundMaxWalkSpeed;
+
+	if (bInAir)
+	{
+		FVector Velocity = Movement->Velocity;
+		const FVector PlanarVelocity(Velocity.X, Velocity.Y, 0.0f);
+		const float PlanarSpeed = PlanarVelocity.Size();
+
+		if (PlanarSpeed > AirMaxWalkSpeed)
+		{
+			const FVector ClampedPlanarVelocity = PlanarVelocity.GetSafeNormal() * AirMaxWalkSpeed;
+			Velocity.X = ClampedPlanarVelocity.X;
+			Velocity.Y = ClampedPlanarVelocity.Y;
+			Movement->Velocity = Velocity;
+		}
+	}
+}
+
