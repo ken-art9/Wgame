@@ -1,6 +1,12 @@
 import unreal
 
 
+CHARACTER_BLUEPRINT_PATHS = (
+    "/Game/Blueprint/BP_Quinn",
+    "/Game/Blueprint/BP_Linnai",
+)
+
+
 def asset_path(value):
     if not value:
         return "None"
@@ -8,6 +14,17 @@ def asset_path(value):
         return value.get_path_name()
     except Exception:
         return str(value)
+
+
+def row_handle_path(value):
+    if not value:
+        return "None"
+    try:
+        table = value.get_editor_property("data_table")
+        row_name = value.get_editor_property("row_name")
+        return f"{asset_path(table)}::{row_name}"
+    except Exception:
+        return asset_path(value)
 
 
 def main():
@@ -18,13 +35,30 @@ def main():
             key = mapping.get_editor_property("key")
             unreal.log(f"InputMapping: {asset_path(action)} -> {key}")
 
-    blueprint = unreal.EditorAssetLibrary.load_asset("/Game/Blueprint/BP_Linnai")
-    generated_class = blueprint.generated_class() if blueprint else None
-    default_object = unreal.get_default_object(generated_class) if generated_class else None
-    if default_object:
-        for property_name in ("attack_action", "ground_attack_animation", "air_attack_animation"):
+    table = unreal.EditorAssetLibrary.load_asset("/Game/Variant_TwinStick/Data/DT_AttackMontageConfig")
+    unreal.log(f"AttackMontageTable: {asset_path(table)}")
+    if table:
+        try:
+            for row_name in unreal.DataTableFunctionLibrary.get_data_table_row_names(table):
+                unreal.log(f"AttackMontageTable row: {row_name}")
+        except Exception as exc:
+            unreal.log_warning(f"Could not list attack montage table rows: {exc}")
+
+    for blueprint_path in CHARACTER_BLUEPRINT_PATHS:
+        blueprint = unreal.EditorAssetLibrary.load_asset(blueprint_path)
+        generated_class = blueprint.generated_class() if blueprint else None
+        default_object = unreal.get_default_object(generated_class) if generated_class else None
+        if not default_object:
+            unreal.log_warning(f"Could not inspect Blueprint defaults: {blueprint_path}")
+            continue
+
+        for property_name in ("attack_action", "attack_montage_config"):
             try:
-                unreal.log(f"BP_Linnai {property_name}: {asset_path(default_object.get_editor_property(property_name))}")
+                value = default_object.get_editor_property(property_name)
+                if property_name == "attack_montage_config":
+                    unreal.log(f"{blueprint_path} {property_name}: {row_handle_path(value)}")
+                else:
+                    unreal.log(f"{blueprint_path} {property_name}: {asset_path(value)}")
             except Exception as exc:
                 unreal.log_warning(f"Could not read {property_name}: {exc}")
 

@@ -2,14 +2,17 @@ import unreal
 
 
 ATTACK_ACTION_PATH = "/Game/Variant_TwinStick/Input/Actions/IA_Action_Attack"
-GROUND_ATTACK_ANIMATION_PATH = "/Game/Characters/Linnai/Anim/CommonAnim/AM_Attack01"
-AIR_ATTACK_ANIMATION_PATH = "/Game/Characters/Linnai/Anim/CommonAnim/AM_AirAttack_Start"
+ATTACK_MONTAGE_TABLE_PATH = "/Game/Variant_TwinStick/Data/DT_AttackMontageConfig"
+ATTACK_MONTAGE_ROW_NAME = "Attack"
 MAPPING_CONTEXT_PATHS = (
     "/Game/Variant_TwinStick/Input/IMC_TwinStick",
     "/Game/Variant_TwinStick/Input/IMC_TwinStick_MouseShoot",
 )
 ATTACK_MAPPING_CONTEXT_PATH = "/Game/Variant_TwinStick/Input/IMC_TwinStick_MouseShoot"
-LINNAI_BLUEPRINT_PATH = "/Game/Blueprint/BP_Linnai"
+CHARACTER_BLUEPRINT_PATHS = (
+    "/Game/Blueprint/BP_Quinn",
+    "/Game/Blueprint/BP_Linnai",
+)
 
 
 def load_asset(path):
@@ -17,6 +20,10 @@ def load_asset(path):
     if not asset:
         raise RuntimeError(f"Could not load asset: {path}")
     return asset
+
+
+def load_optional_asset(path):
+    return unreal.EditorAssetLibrary.load_asset(path)
 
 
 def create_attack_action():
@@ -39,6 +46,82 @@ def create_attack_action():
     unreal.EditorAssetLibrary.save_loaded_asset(asset)
     unreal.log(f"Created attack input action: {ATTACK_ACTION_PATH}")
     return asset
+
+
+def get_attack_montage_row_struct():
+    for path in (
+        "/Script/AAA58.TwinStickAttackMontageConfigRow",
+        "TwinStickAttackMontageConfigRow",
+    ):
+        try:
+            row_struct = unreal.load_object(None, path)
+            if row_struct:
+                return row_struct
+        except Exception:
+            pass
+
+    row_type = getattr(unreal, "TwinStickAttackMontageConfigRow", None)
+    if row_type and hasattr(row_type, "static_struct"):
+        return row_type.static_struct()
+
+    return None
+
+
+def create_attack_montage_table():
+    table = load_optional_asset(ATTACK_MONTAGE_TABLE_PATH)
+    if table:
+        return table
+
+    row_struct = get_attack_montage_row_struct()
+    if not row_struct:
+        raise RuntimeError(
+            "Could not find TwinStickAttackMontageConfigRow. "
+            "Compile the C++ module, then run this script again."
+        )
+
+    package_path, asset_name = ATTACK_MONTAGE_TABLE_PATH.rsplit("/", 1)
+    unreal.EditorAssetLibrary.make_directory(package_path)
+
+    factory = unreal.DataTableFactory()
+    factory.set_editor_property("struct", row_struct)
+
+    tools = unreal.AssetToolsHelpers.get_asset_tools()
+    table = tools.create_asset(asset_name, package_path, unreal.DataTable, factory)
+    if not table:
+        raise RuntimeError(f"Could not create attack montage config table: {ATTACK_MONTAGE_TABLE_PATH}")
+
+    unreal.EditorAssetLibrary.save_loaded_asset(table)
+    unreal.log(f"Created attack montage config table: {ATTACK_MONTAGE_TABLE_PATH}")
+    return table
+
+
+def ensure_default_attack_montage_row(table):
+    try:
+        row_names = unreal.DataTableFunctionLibrary.get_data_table_row_names(table)
+        if ATTACK_MONTAGE_ROW_NAME in [str(row_name) for row_name in row_names]:
+            return
+    except Exception:
+        pass
+
+    row_type = getattr(unreal, "TwinStickAttackMontageConfigRow", None)
+    if not row_type:
+        unreal.log_warning("Skipped default row creation; Python struct wrapper is unavailable.")
+        return
+
+    row = row_type()
+    row.set_editor_property("slot_name", "DefaultSlot")
+    row.set_editor_property("blend_in_time", 0.05)
+    row.set_editor_property("blend_out_time", 0.15)
+    row.set_editor_property("play_rate", 1.0)
+    row.set_editor_property("loop_count", 1)
+
+    try:
+        unreal.DataTableFunctionLibrary.add_data_table_row(table, ATTACK_MONTAGE_ROW_NAME, row)
+        mark_asset_changed(table)
+        unreal.EditorAssetLibrary.save_loaded_asset(table, False)
+        unreal.log(f"Added empty default row '{ATTACK_MONTAGE_ROW_NAME}' to {ATTACK_MONTAGE_TABLE_PATH}")
+    except Exception as exc:
+        unreal.log_warning(f"Skipped default row creation for attack montage table: {exc}")
 
 
 def mapping_uses_action(mapping, action):
@@ -124,41 +207,52 @@ def ensure_left_mouse_mapping(action):
     return context
 
 
-def set_blueprint_attack_action(action):
-    blueprint = unreal.EditorAssetLibrary.load_asset(LINNAI_BLUEPRINT_PATH)
-    if not blueprint:
-        unreal.log_warning(f"Skipped Blueprint default update; asset not found: {LINNAI_BLUEPRINT_PATH}")
-        return
+def make_attack_montage_row_handle(table):
+    row_handle = unreal.DataTableRowHandle()
+    row_handle.set_editor_property("data_table", table)
+    row_handle.set_editor_property("row_name", ATTACK_MONTAGE_ROW_NAME)
+    return row_handle
 
-    generated_class = blueprint.generated_class()
-    if not generated_class:
-        unreal.log_warning(f"Skipped Blueprint default update; generated class unavailable: {LINNAI_BLUEPRINT_PATH}")
-        return
 
-    default_object = unreal.get_default_object(generated_class)
-    try:
-        mark_asset_changed(blueprint)
-        mark_asset_changed(default_object)
-        default_object.set_editor_property("attack_action", action)
-        default_object.set_editor_property("ground_attack_animation", load_asset(GROUND_ATTACK_ANIMATION_PATH))
-        default_object.set_editor_property("air_attack_animation", load_asset(AIR_ATTACK_ANIMATION_PATH))
-        mark_asset_changed(default_object)
-        mark_asset_changed(blueprint)
+def set_blueprint_attack_defaults(action, table):
+    row_handle = make_attack_montage_row_handle(table)
+
+    for blueprint_path in CHARACTER_BLUEPRINT_PATHS:
+        blueprint = unreal.EditorAssetLibrary.load_asset(blueprint_path)
+        if not blueprint:
+            unreal.log_warning(f"Skipped Blueprint default update; asset not found: {blueprint_path}")
+            continue
+
+        generated_class = blueprint.generated_class()
+        if not generated_class:
+            unreal.log_warning(f"Skipped Blueprint default update; generated class unavailable: {blueprint_path}")
+            continue
+
+        default_object = unreal.get_default_object(generated_class)
         try:
-            unreal.KismetCompilerLibrary.compile_blueprint(blueprint)
-        except Exception:
-            pass
-        unreal.EditorAssetLibrary.save_loaded_asset(blueprint, False)
-        unreal.log(f"Assigned attack defaults on {LINNAI_BLUEPRINT_PATH}")
-    except Exception as exc:
-        unreal.log_warning(f"Skipped Blueprint default update for attack defaults: {exc}")
+            mark_asset_changed(blueprint)
+            mark_asset_changed(default_object)
+            default_object.set_editor_property("attack_action", action)
+            default_object.set_editor_property("attack_montage_config", row_handle)
+            mark_asset_changed(default_object)
+            mark_asset_changed(blueprint)
+            try:
+                unreal.KismetCompilerLibrary.compile_blueprint(blueprint)
+            except Exception:
+                pass
+            unreal.EditorAssetLibrary.save_loaded_asset(blueprint, False)
+            unreal.log(f"Assigned attack defaults on {blueprint_path}")
+        except Exception as exc:
+            unreal.log_warning(f"Skipped Blueprint default update for attack defaults on {blueprint_path}: {exc}")
 
 
 def main():
     action = create_attack_action()
     remove_existing_left_mouse_mappings(action)
     ensure_left_mouse_mapping(action)
-    set_blueprint_attack_action(action)
+    table = create_attack_montage_table()
+    ensure_default_attack_montage_row(table)
+    set_blueprint_attack_defaults(action, table)
 
 
 if __name__ == "__main__":

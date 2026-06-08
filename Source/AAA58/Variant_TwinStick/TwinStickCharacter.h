@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
+#include "TwinStickAttackMontageConfig.h"
 #include "TwinStickCharacter.generated.h"
 
 class USpringArmComponent;
@@ -118,28 +119,32 @@ protected:
 	UPROPERTY(EditAnywhere, Category="AoE")
 	TSubclassOf<ATwinStickAoEAttack> AoEAttackClass;
 
-	/** Animation to play when attacking on the ground. */
-	UPROPERTY(EditAnywhere, Category="Attack|Animation")
+	/** Data table row used to configure attack dynamic montage sequences. */
+	UPROPERTY(EditAnywhere, Category="Attack|Animation", meta = (RowType = "/Script/AAA58.TwinStickAttackMontageConfigRow"))
+	FDataTableRowHandle AttackMontageConfig;
+
+	/** Fallback animation to play when attacking on the ground if the table row is not configured. */
+	UPROPERTY(EditAnywhere, Category="Attack|Animation|Fallback", AdvancedDisplay)
 	TObjectPtr<UAnimSequenceBase> GroundAttackAnimation;
 
-	/** Animation to play when attacking while falling. */
-	UPROPERTY(EditAnywhere, Category="Attack|Animation")
+	/** Fallback animation to play when attacking while falling if the table row is not configured. */
+	UPROPERTY(EditAnywhere, Category="Attack|Animation|Fallback", AdvancedDisplay)
 	TObjectPtr<UAnimSequenceBase> AirAttackAnimation;
 
-	/** Anim slot used for one-shot attack animations. */
-	UPROPERTY(EditAnywhere, Category="Attack|Animation")
+	/** Fallback anim slot used if the table row is not configured. */
+	UPROPERTY(EditAnywhere, Category="Attack|Animation|Fallback", AdvancedDisplay)
 	FName AttackSlotName = TEXT("DefaultSlot");
 
-	/** Blend in time for attack slot animations. */
-	UPROPERTY(EditAnywhere, Category="Attack|Animation", meta = (ClampMin = 0, ClampMax = 2, Units = "s"))
+	/** Fallback blend in time used if the table row is not configured. */
+	UPROPERTY(EditAnywhere, Category="Attack|Animation|Fallback", AdvancedDisplay, meta = (ClampMin = 0, ClampMax = 2, Units = "s"))
 	float AttackBlendInTime = 0.05f;
 
-	/** Blend out time for attack slot animations. */
-	UPROPERTY(EditAnywhere, Category="Attack|Animation", meta = (ClampMin = 0, ClampMax = 2, Units = "s"))
+	/** Fallback blend out time used if the table row is not configured. */
+	UPROPERTY(EditAnywhere, Category="Attack|Animation|Fallback", AdvancedDisplay, meta = (ClampMin = 0, ClampMax = 2, Units = "s"))
 	float AttackBlendOutTime = 0.15f;
 
-	/** Playback rate for attack slot animations. */
-	UPROPERTY(EditAnywhere, Category="Attack|Animation", meta = (ClampMin = 0.1, ClampMax = 5))
+	/** Fallback playback rate used if the table row is not configured. */
+	UPROPERTY(EditAnywhere, Category="Attack|Animation|Fallback", AdvancedDisplay, meta = (ClampMin = 0.1, ClampMax = 5))
 	float AttackPlayRate = 1.0f;
 
 	/** Minimum time between accepted attack input events. */

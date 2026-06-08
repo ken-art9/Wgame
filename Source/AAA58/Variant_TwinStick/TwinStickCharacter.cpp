@@ -17,6 +17,56 @@
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogTwinStickAttackAnimation, Log, All);
+
+namespace
+{
+const FName AttackMontageFallbackRowName(TEXT("Attack"));
+
+const FTwinStickAttackMontageConfigRow* GetAttackMontageConfigRow(const FDataTableRowHandle& RowHandle)
+{
+	if (!RowHandle.DataTable)
+	{
+		return nullptr;
+	}
+
+	static const TCHAR* Context = TEXT("TwinStickAttackMontageConfig");
+	if (!RowHandle.RowName.IsNone())
+	{
+		if (const FTwinStickAttackMontageConfigRow* Row = RowHandle.DataTable->FindRow<FTwinStickAttackMontageConfigRow>(RowHandle.RowName, Context, false))
+		{
+			return Row;
+		}
+
+		UE_LOG(LogTwinStickAttackAnimation, Warning, TEXT("Attack montage config row '%s' was not found in '%s'."),
+			*RowHandle.RowName.ToString(),
+			*RowHandle.DataTable->GetPathName());
+	}
+
+	if (const FTwinStickAttackMontageConfigRow* AttackRow = RowHandle.DataTable->FindRow<FTwinStickAttackMontageConfigRow>(AttackMontageFallbackRowName, Context, false))
+	{
+		return AttackRow;
+	}
+
+	const TArray<FName> RowNames = RowHandle.DataTable->GetRowNames();
+	if (RowNames.Num() > 0)
+	{
+		UE_LOG(LogTwinStickAttackAnimation, Warning, TEXT("Attack montage config is falling back to first row '%s' in '%s'."),
+			*RowNames[0].ToString(),
+			*RowHandle.DataTable->GetPathName());
+		return RowHandle.DataTable->FindRow<FTwinStickAttackMontageConfigRow>(RowNames[0], Context, false);
+	}
+
+	UE_LOG(LogTwinStickAttackAnimation, Warning, TEXT("Attack montage config table '%s' has no rows."), *RowHandle.DataTable->GetPathName());
+	return nullptr;
+}
+
+UAnimSequenceBase* LoadAttackSequence(const TSoftObjectPtr<UAnimSequenceBase>& Sequence)
+{
+	return Sequence.IsNull() ? nullptr : Sequence.LoadSynchronous();
+}
+}
+
 ATwinStickCharacter::ATwinStickCharacter()
 {
  	PrimaryActorTick.bCanEverTick = true;
@@ -64,16 +114,11 @@ ATwinStickCharacter::ATwinStickCharacter()
 		AttackAction = AttackActionAsset.Object;
 	}
 
-	static ConstructorHelpers::FObjectFinder<UAnimSequenceBase> GroundAttackAnimationAsset(TEXT("/Game/Characters/Linnai/Anim/CommonAnim/AM_Attack01.AM_Attack01"));
-	if (GroundAttackAnimationAsset.Succeeded())
+	static ConstructorHelpers::FObjectFinder<UDataTable> AttackMontageConfigTableAsset(TEXT("/Game/Variant_TwinStick/Data/DT_AttackMontageConfig.DT_AttackMontageConfig"));
+	if (AttackMontageConfigTableAsset.Succeeded())
 	{
-		GroundAttackAnimation = GroundAttackAnimationAsset.Object;
-	}
-
-	static ConstructorHelpers::FObjectFinder<UAnimSequenceBase> AirAttackAnimationAsset(TEXT("/Game/Characters/Linnai/Anim/CommonAnim/AM_AirAttack_Start.AM_AirAttack_Start"));
-	if (AirAttackAnimationAsset.Succeeded())
-	{
-		AirAttackAnimation = AirAttackAnimationAsset.Object;
+		AttackMontageConfig.DataTable = AttackMontageConfigTableAsset.Object;
+		AttackMontageConfig.RowName = AttackMontageFallbackRowName;
 	}
 }
 
@@ -565,22 +610,66 @@ void ATwinStickCharacter::ResetAutoFire()
 
 void ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack)
 {
-	UAnimSequenceBase* AttackAnimation = bAirAttack ? AirAttackAnimation.Get() : GroundAttackAnimation.Get();
+	const FTwinStickAttackMontageConfigRow* MontageConfig = GetAttackMontageConfigRow(AttackMontageConfig);
+	const bool bUseTableConfig = MontageConfig != nullptr;
+	UAnimSequenceBase* AttackAnimation = nullptr;
+	FName SlotName = AttackSlotName;
+	float BlendInTime = AttackBlendInTime;
+	float BlendOutTime = AttackBlendOutTime;
+	float PlayRate = AttackPlayRate;
+	int32 LoopCount = 1;
+
+	if (MontageConfig)
+	{
+		AttackAnimation = LoadAttackSequence(bAirAttack ? MontageConfig->AirAttackSequence : MontageConfig->GroundAttackSequence);
+		SlotName = MontageConfig->SlotName.IsNone() ? AttackSlotName : MontageConfig->SlotName;
+		BlendInTime = FMath::Max(0.0f, MontageConfig->BlendInTime);
+		BlendOutTime = FMath::Max(0.0f, MontageConfig->BlendOutTime);
+		PlayRate = FMath::Max(0.1f, MontageConfig->PlayRate);
+		LoopCount = FMath::Max(1, MontageConfig->LoopCount);
+	}
+
+	if (!AttackAnimation && !bUseTableConfig)
+	{
+		AttackAnimation = bAirAttack ? AirAttackAnimation.Get() : GroundAttackAnimation.Get();
+	}
+
 	UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
 
-	if (!AttackAnimation || !AnimInstance)
+	if (!AttackAnimation)
 	{
+		UE_LOG(LogTwinStickAttackAnimation, Warning, TEXT("%s could not play %s attack animation because no sequence is configured. Table='%s', Row='%s'."),
+			*GetName(),
+			bAirAttack ? TEXT("air") : TEXT("ground"),
+			AttackMontageConfig.DataTable ? *AttackMontageConfig.DataTable->GetPathName() : TEXT("None"),
+			*AttackMontageConfig.RowName.ToString());
 		return;
 	}
 
-	AnimInstance->StopSlotAnimation(AttackBlendOutTime, AttackSlotName);
-	AnimInstance->PlaySlotAnimationAsDynamicMontage(
+	if (!AnimInstance)
+	{
+		UE_LOG(LogTwinStickAttackAnimation, Warning, TEXT("%s could not play attack animation '%s' because the mesh has no anim instance."),
+			*GetName(),
+			*AttackAnimation->GetPathName());
+		return;
+	}
+
+	AnimInstance->StopSlotAnimation(BlendOutTime, SlotName);
+	UAnimMontage* DynamicMontage = AnimInstance->PlaySlotAnimationAsDynamicMontage(
 		AttackAnimation,
-		AttackSlotName,
-		AttackBlendInTime,
-		AttackBlendOutTime,
-		AttackPlayRate,
-		1);
+		SlotName,
+		BlendInTime,
+		BlendOutTime,
+		PlayRate,
+		LoopCount);
+
+	if (!DynamicMontage)
+	{
+		UE_LOG(LogTwinStickAttackAnimation, Warning, TEXT("%s failed to create dynamic montage from '%s' on slot '%s'."),
+			*GetName(),
+			*AttackAnimation->GetPathName(),
+			*SlotName.ToString());
+	}
 }
 
 bool ATwinStickCharacter::WasAnimEventRecent(float EventTime) const
