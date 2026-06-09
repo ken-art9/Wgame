@@ -4,6 +4,8 @@ import unreal
 ATTACK_ACTION_PATH = "/Game/Variant_TwinStick/Input/Actions/IA_Action_Attack"
 ATTACK_MONTAGE_TABLE_PATH = "/Game/Variant_TwinStick/Data/DT_AttackMontageConfig"
 ATTACK_MONTAGE_ROW_NAME = "Attack"
+GROUND_ATTACK_COMBO_STAGE_COUNT = 5
+ATTACK_BLEND_TIME = 0.6
 MAPPING_CONTEXT_PATHS = (
     "/Game/Variant_TwinStick/Input/IMC_TwinStick",
     "/Game/Variant_TwinStick/Input/IMC_TwinStick_MouseShoot",
@@ -96,22 +98,24 @@ def create_attack_montage_table():
 
 
 def ensure_default_attack_montage_row(table):
-    try:
-        row_names = unreal.DataTableFunctionLibrary.get_data_table_row_names(table)
-        if ATTACK_MONTAGE_ROW_NAME in [str(row_name) for row_name in row_names]:
-            return
-    except Exception:
-        pass
-
     row_type = getattr(unreal, "TwinStickAttackMontageConfigRow", None)
     if not row_type:
         unreal.log_warning("Skipped default row creation; Python struct wrapper is unavailable.")
         return
 
+    try:
+        row_names = unreal.DataTableFunctionLibrary.get_data_table_row_names(table)
+        if ATTACK_MONTAGE_ROW_NAME in [str(row_name) for row_name in row_names]:
+            ensure_existing_attack_montage_row(table)
+            return
+    except Exception:
+        pass
+
     row = row_type()
+    normalize_ground_attack_sequences(row)
     row.set_editor_property("slot_name", "DefaultSlot")
-    row.set_editor_property("blend_in_time", 0.05)
-    row.set_editor_property("blend_out_time", 0.15)
+    row.set_editor_property("blend_in_time", ATTACK_BLEND_TIME)
+    row.set_editor_property("blend_out_time", ATTACK_BLEND_TIME)
     row.set_editor_property("play_rate", 1.0)
     row.set_editor_property("loop_count", 1)
 
@@ -122,6 +126,117 @@ def ensure_default_attack_montage_row(table):
         unreal.log(f"Added empty default row '{ATTACK_MONTAGE_ROW_NAME}' to {ATTACK_MONTAGE_TABLE_PATH}")
     except Exception as exc:
         unreal.log_warning(f"Skipped default row creation for attack montage table: {exc}")
+
+
+def extract_row_from_result(result):
+    if hasattr(result, "set_editor_property"):
+        return result
+
+    if isinstance(result, tuple):
+        for value in reversed(result):
+            if hasattr(value, "set_editor_property"):
+                return value
+
+    return None
+
+
+def get_data_table_row(table, row_name):
+    for method_name in ("get_data_table_row_from_name", "get_data_table_row"):
+        method = getattr(unreal.DataTableFunctionLibrary, method_name, None)
+        if not method:
+            continue
+
+        try:
+            row = extract_row_from_result(method(table, row_name))
+            if row:
+                return row
+        except Exception:
+            pass
+
+    return None
+
+
+def normalize_ground_attack_sequences(row):
+    try:
+        sequences = list(row.get_editor_property("ground_attack_sequences"))
+    except Exception:
+        return False
+
+    original_count = len(sequences)
+    if original_count < GROUND_ATTACK_COMBO_STAGE_COUNT:
+        sequences.extend(make_empty_attack_sequence_ref() for _ in range(GROUND_ATTACK_COMBO_STAGE_COUNT - original_count))
+    elif original_count > GROUND_ATTACK_COMBO_STAGE_COUNT:
+        sequences = sequences[:GROUND_ATTACK_COMBO_STAGE_COUNT]
+
+    if len(sequences) == original_count:
+        return False
+
+    try:
+        row.set_editor_property("ground_attack_sequences", sequences)
+        return True
+    except Exception as exc:
+        unreal.log_warning(f"Could not normalize ground attack combo sequence slots: {exc}")
+        return False
+
+
+def set_row_property_if_changed(row, property_name, value):
+    try:
+        current_value = row.get_editor_property(property_name)
+    except Exception:
+        current_value = None
+
+    if isinstance(value, float):
+        try:
+            if abs(float(current_value) - value) <= 0.0001:
+                return False
+        except Exception:
+            pass
+    elif current_value == value:
+        return False
+
+    try:
+        row.set_editor_property(property_name, value)
+        return True
+    except Exception as exc:
+        unreal.log_warning(f"Could not set {property_name}: {exc}")
+        return False
+
+
+def normalize_attack_montage_row(row):
+    changed = normalize_ground_attack_sequences(row)
+    changed = set_row_property_if_changed(row, "blend_in_time", ATTACK_BLEND_TIME) or changed
+    changed = set_row_property_if_changed(row, "blend_out_time", ATTACK_BLEND_TIME) or changed
+    return changed
+
+
+def make_empty_attack_sequence_ref():
+    try:
+        return unreal.SoftObjectPath()
+    except Exception:
+        return None
+
+
+def ensure_existing_attack_montage_row(table):
+    row = get_data_table_row(table, ATTACK_MONTAGE_ROW_NAME)
+    if not row:
+        unreal.log_warning(
+            "Attack montage row already exists, but this Unreal Python build could not read it for normalization. "
+            f"Ensure '{ATTACK_MONTAGE_ROW_NAME}' has {GROUND_ATTACK_COMBO_STAGE_COUNT} ground_attack_sequences entries."
+        )
+        return
+
+    if not normalize_attack_montage_row(row):
+        return
+
+    try:
+        unreal.DataTableFunctionLibrary.add_data_table_row(table, ATTACK_MONTAGE_ROW_NAME, row)
+        mark_asset_changed(table)
+        unreal.EditorAssetLibrary.save_loaded_asset(table, False)
+        unreal.log(
+            f"Normalized '{ATTACK_MONTAGE_ROW_NAME}' to {GROUND_ATTACK_COMBO_STAGE_COUNT} ground attack combo sequence slots."
+        )
+    except Exception as exc:
+        unreal.log_warning(f"Could not update existing attack montage row combo slots: {exc}")
 
 
 def mapping_uses_action(mapping, action):
@@ -234,6 +349,11 @@ def set_blueprint_attack_defaults(action, table):
             mark_asset_changed(default_object)
             default_object.set_editor_property("attack_action", action)
             default_object.set_editor_property("attack_montage_config", row_handle)
+            try:
+                default_object.set_editor_property("max_queued_attack_inputs", 1)
+                default_object.set_editor_property("block_movement_input_during_attack", True)
+            except Exception as exc:
+                unreal.log_warning(f"Skipped combo input defaults on {blueprint_path}: {exc}")
             mark_asset_changed(default_object)
             mark_asset_changed(blueprint)
             try:

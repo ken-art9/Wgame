@@ -3,6 +3,7 @@
 
 #include "TwinStickCharacter.h"
 #include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
 #include "Animation/AnimSequenceBase.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "Camera/CameraComponent.h"
@@ -22,6 +23,13 @@ DEFINE_LOG_CATEGORY_STATIC(LogTwinStickAttackAnimation, Log, All);
 namespace
 {
 const FName AttackMontageFallbackRowName(TEXT("Attack"));
+constexpr int32 GroundAttackComboStageCount = 5;
+
+FVector GetPlanarDirectionOrFallback(const FVector& Direction, const FVector& Fallback)
+{
+	FVector PlanarDirection(Direction.X, Direction.Y, 0.0f);
+	return PlanarDirection.GetSafeNormal(UE_SMALL_NUMBER, Fallback);
+}
 
 const FTwinStickAttackMontageConfigRow* GetAttackMontageConfigRow(const FDataTableRowHandle& RowHandle)
 {
@@ -64,6 +72,19 @@ const FTwinStickAttackMontageConfigRow* GetAttackMontageConfigRow(const FDataTab
 UAnimSequenceBase* LoadAttackSequence(const TSoftObjectPtr<UAnimSequenceBase>& Sequence)
 {
 	return Sequence.IsNull() ? nullptr : Sequence.LoadSynchronous();
+}
+
+UAnimSequenceBase* LoadGroundAttackSequence(const FTwinStickAttackMontageConfigRow& MontageConfig, int32 GroundAttackComboIndex)
+{
+	if (MontageConfig.GroundAttackSequences.IsValidIndex(GroundAttackComboIndex))
+	{
+		if (UAnimSequenceBase* ComboSequence = LoadAttackSequence(MontageConfig.GroundAttackSequences[GroundAttackComboIndex]))
+		{
+			return ComboSequence;
+		}
+	}
+
+	return LoadAttackSequence(MontageConfig.GroundAttackSequence);
 }
 }
 
@@ -127,6 +148,11 @@ void ATwinStickCharacter::BeginPlay()
 	Super::BeginPlay();
 	
 	GroundMaxWalkSpeed = GetCharacterMovement()->MaxWalkSpeed;
+
+	const FRotator OldRotation = GetActorRotation();
+	LastMoveWorldDirection = GetCameraScreenRightDirection();
+	AimAngle = LastMoveWorldDirection.Rotation().Yaw;
+	SetActorRotation(FRotator(OldRotation.Pitch, AimAngle, OldRotation.Roll));
 
 	// update the items count
 	UpdateItems();
@@ -253,19 +279,18 @@ void ATwinStickCharacter::AoEAttack(const FInputActionValue& Value)
 
 void ATwinStickCharacter::DoMove(float AxisX, float AxisY)
 {
+	if (bBlockMovementInputDuringAttack && IsAttackAnimationActive())
+	{
+		CurrentMoveInput = FVector2D::ZeroVector;
+		return;
+	}
+
 	// save the input
 	CurrentMoveInput.X = FMath::Clamp(AxisX, -1.0f, 1.0f);
 	CurrentMoveInput.Y = FMath::Clamp(AxisY, -1.0f, 1.0f);
 	const FVector2D WeightedMoveInput(CurrentMoveInput.X * 0.5f, CurrentMoveInput.Y * 1.5f);
 
-	// calculate the movement direction from player input
-	FRotator FlatRot = GetControlRotation();
-	FlatRot.Pitch = 0.0f;
-	FlatRot.Roll = 0.0f;
-
-	const FVector MoveDirection =
-		FlatRot.RotateVector(FVector::ForwardVector) * WeightedMoveInput.X +
-		FlatRot.RotateVector(FVector::RightVector) * WeightedMoveInput.Y;
+	const FVector MoveDirection = GetCameraRelativeMoveDirection(WeightedMoveInput);
 
 	if (!MoveDirection.IsNearlyZero())
 	{
@@ -319,16 +344,8 @@ void ATwinStickCharacter::DoAim(float /*AxisX*/, float /*AxisY*/)
 
 void ATwinStickCharacter::DoDash()
 {
-	// calculate the launch impulse vector based on the last move input
-	FRotator FlatRot = GetControlRotation();
-	FlatRot.Pitch = 0.0f;
-	FlatRot.Roll = 0.0f;
-
 	const FVector2D WeightedMoveInput(LastMoveInput.X * 0.5f, LastMoveInput.Y * 1.5f);
-	const FVector LaunchDir = (
-		FlatRot.RotateVector(FVector::ForwardVector) * WeightedMoveInput.X +
-		FlatRot.RotateVector(FVector::RightVector) * WeightedMoveInput.Y
-	).GetSafeNormal();
+	const FVector LaunchDir = GetCameraRelativeMoveDirection(WeightedMoveInput);
 
 	// launch the character in the chosen direction
 	if (!LaunchDir.IsNearlyZero())
@@ -369,13 +386,20 @@ void ATwinStickCharacter::DoAttack()
 		return;
 	}
 
+	if (IsAttackAnimationActive())
+	{
+		const int32 QueueLimit = FMath::Clamp(MaxQueuedAttackInputs, 0, 1);
+		if (QueuedAttackInputCount < QueueLimit)
+		{
+			LastAttackInputTime = GameTime;
+			++QueuedAttackInputCount;
+		}
+
+		return;
+	}
+
 	LastAttackInputTime = GameTime;
-	const bool bAirAttack = GetCharacterMovement() && GetCharacterMovement()->IsFalling();
-
-	bLastAttackWasInAir = bAirAttack;
-	LastAnimAttackTime = GameTime;
-
-	PlayAttackAnimation(bAirAttack);
+	StartAttack();
 }
 
 void ATwinStickCharacter::DoAoEAttack()
@@ -498,7 +522,7 @@ bool ATwinStickCharacter::WasAnimShootingRecently() const
 
 bool ATwinStickCharacter::WasAnimAttackingRecently() const
 {
-	return WasAnimEventRecent(LastAnimAttackTime);
+	return IsAttackAnimationActive() || WasAnimEventRecent(LastAnimAttackTime);
 }
 
 bool ATwinStickCharacter::WasAnimGroundAttackingRecently() const
@@ -608,7 +632,98 @@ void ATwinStickCharacter::ResetAutoFire()
 	bAutoFireActive = false;
 }
 
-void ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack)
+bool ATwinStickCharacter::StartAttack()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+
+	const bool bAirAttack = GetCharacterMovement() && GetCharacterMovement()->IsFalling();
+	const int32 GroundAttackComboIndex = bAirAttack ? INDEX_NONE : FMath::Clamp(NextGroundAttackComboIndex, 0, GroundAttackComboStageCount - 1);
+	if (!PlayAttackAnimation(bAirAttack, GroundAttackComboIndex))
+	{
+		if (!bAirAttack)
+		{
+			ResetGroundAttackCombo();
+		}
+
+		return false;
+	}
+
+	if (bBlockMovementInputDuringAttack)
+	{
+		CurrentMoveInput = FVector2D::ZeroVector;
+	}
+
+	ActiveGroundAttackComboIndex = bAirAttack ? INDEX_NONE : GroundAttackComboIndex;
+	bLastAttackWasInAir = bAirAttack;
+	LastAnimAttackTime = World->GetTimeSeconds();
+
+	return true;
+}
+
+void ATwinStickCharacter::ResetGroundAttackCombo()
+{
+	NextGroundAttackComboIndex = 0;
+}
+
+void ATwinStickCharacter::AdvanceGroundAttackCombo()
+{
+	const int32 SourceComboIndex = ActiveGroundAttackComboIndex == INDEX_NONE ? NextGroundAttackComboIndex : ActiveGroundAttackComboIndex;
+	NextGroundAttackComboIndex = (FMath::Clamp(SourceComboIndex, 0, GroundAttackComboStageCount - 1) + 1) % GroundAttackComboStageCount;
+}
+
+bool ATwinStickCharacter::IsAttackAnimationActive() const
+{
+	return bAttackAnimationActive;
+}
+
+void ATwinStickCharacter::OnAttackMontageEnded(UAnimMontage* Montage, bool bInterrupted)
+{
+	if (Montage != ActiveAttackMontage.Get())
+	{
+		return;
+	}
+
+	const bool bEndedGroundAttack = ActiveGroundAttackComboIndex != INDEX_NONE;
+	ActiveAttackMontage.Reset();
+	bAttackAnimationActive = false;
+	ActiveGroundAttackComboIndex = INDEX_NONE;
+
+	if (bInterrupted)
+	{
+		QueuedAttackInputCount = 0;
+		ResetGroundAttackCombo();
+		return;
+	}
+
+	if (QueuedAttackInputCount > 0)
+	{
+		--QueuedAttackInputCount;
+		if (bEndedGroundAttack)
+		{
+			AdvanceGroundAttackCombo();
+		}
+		else
+		{
+			ResetGroundAttackCombo();
+		}
+
+		if (!StartAttack())
+		{
+			QueuedAttackInputCount = 0;
+			ResetGroundAttackCombo();
+		}
+
+		return;
+	}
+
+	ResetGroundAttackCombo();
+}
+
+bool ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack, int32 GroundAttackComboIndex)
 {
 	const FTwinStickAttackMontageConfigRow* MontageConfig = GetAttackMontageConfigRow(AttackMontageConfig);
 	const bool bUseTableConfig = MontageConfig != nullptr;
@@ -621,7 +736,9 @@ void ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack)
 
 	if (MontageConfig)
 	{
-		AttackAnimation = LoadAttackSequence(bAirAttack ? MontageConfig->AirAttackSequence : MontageConfig->GroundAttackSequence);
+		AttackAnimation = bAirAttack
+			? LoadAttackSequence(MontageConfig->AirAttackSequence)
+			: LoadGroundAttackSequence(*MontageConfig, FMath::Clamp(GroundAttackComboIndex, 0, GroundAttackComboStageCount - 1));
 		SlotName = MontageConfig->SlotName.IsNone() ? AttackSlotName : MontageConfig->SlotName;
 		BlendInTime = FMath::Max(0.0f, MontageConfig->BlendInTime);
 		BlendOutTime = FMath::Max(0.0f, MontageConfig->BlendOutTime);
@@ -638,12 +755,15 @@ void ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack)
 
 	if (!AttackAnimation)
 	{
+		const FString AttackKind = bAirAttack
+			? FString(TEXT("air"))
+			: FString::Printf(TEXT("ground combo stage %d"), FMath::Clamp(GroundAttackComboIndex, 0, GroundAttackComboStageCount - 1) + 1);
 		UE_LOG(LogTwinStickAttackAnimation, Warning, TEXT("%s could not play %s attack animation because no sequence is configured. Table='%s', Row='%s'."),
 			*GetName(),
-			bAirAttack ? TEXT("air") : TEXT("ground"),
+			*AttackKind,
 			AttackMontageConfig.DataTable ? *AttackMontageConfig.DataTable->GetPathName() : TEXT("None"),
 			*AttackMontageConfig.RowName.ToString());
-		return;
+		return false;
 	}
 
 	if (!AnimInstance)
@@ -651,10 +771,9 @@ void ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack)
 		UE_LOG(LogTwinStickAttackAnimation, Warning, TEXT("%s could not play attack animation '%s' because the mesh has no anim instance."),
 			*GetName(),
 			*AttackAnimation->GetPathName());
-		return;
+		return false;
 	}
 
-	AnimInstance->StopSlotAnimation(BlendOutTime, SlotName);
 	UAnimMontage* DynamicMontage = AnimInstance->PlaySlotAnimationAsDynamicMontage(
 		AttackAnimation,
 		SlotName,
@@ -669,7 +788,40 @@ void ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack)
 			*GetName(),
 			*AttackAnimation->GetPathName(),
 			*SlotName.ToString());
+
+		return false;
 	}
+
+	ActiveAttackMontage = DynamicMontage;
+	bAttackAnimationActive = true;
+
+	FOnMontageEnded MontageEndedDelegate;
+	MontageEndedDelegate.BindUObject(this, &ATwinStickCharacter::OnAttackMontageEnded);
+	AnimInstance->Montage_SetEndDelegate(MontageEndedDelegate, DynamicMontage);
+
+	return true;
+}
+
+FVector ATwinStickCharacter::GetCameraScreenRightDirection() const
+{
+	const FVector SourceDirection = Camera ? Camera->GetRightVector() : FVector::RightVector;
+	return GetPlanarDirectionOrFallback(SourceDirection, FVector::RightVector);
+}
+
+FVector ATwinStickCharacter::GetCameraScreenUpDirection() const
+{
+	const FVector SourceDirection = Camera ? Camera->GetUpVector() : FVector::ForwardVector;
+	return GetPlanarDirectionOrFallback(SourceDirection, FVector::ForwardVector);
+}
+
+FVector ATwinStickCharacter::GetCameraRelativeMoveDirection(const FVector2D& MoveInput) const
+{
+	// The twin-stick move action stores forward/back on X and right/left on Y.
+	const FVector MoveDirection =
+		GetCameraScreenUpDirection() * MoveInput.X +
+		GetCameraScreenRightDirection() * MoveInput.Y;
+
+	return MoveDirection.GetSafeNormal();
 }
 
 bool ATwinStickCharacter::WasAnimEventRecent(float EventTime) const

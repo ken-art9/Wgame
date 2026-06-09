@@ -13,7 +13,16 @@ struct FTwinStickAttackMontageConfigRow : public FTableRowBase
 {
 	GENERATED_BODY()
 
-	/** Sequence used for the ground attack dynamic montage. */
+	FTwinStickAttackMontageConfigRow()
+	{
+		GroundAttackSequences.SetNum(5);
+	}
+
+	/** Five-stage ground attack combo sequences. Each accepted ground attack input plays one stage. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Attack Montage")
+	TArray<TSoftObjectPtr<UAnimSequenceBase>> GroundAttackSequences;
+
+	/** Legacy fallback sequence used when the requested ground combo stage is not configured. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Attack Montage")
 	TSoftObjectPtr<UAnimSequenceBase> GroundAttackSequence;
 
@@ -27,11 +36,11 @@ struct FTwinStickAttackMontageConfigRow : public FTableRowBase
 
 	/** Blend in time for attack slot animations. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Attack Montage", meta = (ClampMin = 0, ClampMax = 2, Units = "s"))
-	float BlendInTime = 0.05f;
+	float BlendInTime = 0.6f;
 
 	/** Blend out time for attack slot animations. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Attack Montage", meta = (ClampMin = 0, ClampMax = 2, Units = "s"))
-	float BlendOutTime = 0.15f;
+	float BlendOutTime = 0.6f;
 
 	/** Playback rate for attack slot animations. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Attack Montage", meta = (ClampMin = 0.1, ClampMax = 5))

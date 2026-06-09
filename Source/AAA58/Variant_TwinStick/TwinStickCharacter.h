@@ -12,6 +12,7 @@ class USpringArmComponent;
 class UCameraComponent;
 struct FInputActionValue;
 class APlayerController;
+class UAnimMontage;
 class UAnimSequenceBase;
 class UInputAction;
 class ATwinStickAoEAttack;
@@ -137,11 +138,11 @@ protected:
 
 	/** Fallback blend in time used if the table row is not configured. */
 	UPROPERTY(EditAnywhere, Category="Attack|Animation|Fallback", AdvancedDisplay, meta = (ClampMin = 0, ClampMax = 2, Units = "s"))
-	float AttackBlendInTime = 0.05f;
+	float AttackBlendInTime = 0.6f;
 
 	/** Fallback blend out time used if the table row is not configured. */
 	UPROPERTY(EditAnywhere, Category="Attack|Animation|Fallback", AdvancedDisplay, meta = (ClampMin = 0, ClampMax = 2, Units = "s"))
-	float AttackBlendOutTime = 0.15f;
+	float AttackBlendOutTime = 0.6f;
 
 	/** Fallback playback rate used if the table row is not configured. */
 	UPROPERTY(EditAnywhere, Category="Attack|Animation|Fallback", AdvancedDisplay, meta = (ClampMin = 0.1, ClampMax = 5))
@@ -150,6 +151,14 @@ protected:
 	/** Minimum time between accepted attack input events. */
 	UPROPERTY(EditAnywhere, Category="Attack", meta = (ClampMin = 0, ClampMax = 1, Units = "s"))
 	float AttackInputRepeatGuardTime = 0.05f;
+
+	/** Whether one attack input can wait for the current attack animation to finish. */
+	UPROPERTY(EditAnywhere, Category="Attack", meta = (ClampMin = 0, ClampMax = 1))
+	int32 MaxQueuedAttackInputs = 1;
+
+	/** If true, movement input is ignored until the current attack animation finishes. */
+	UPROPERTY(EditAnywhere, Category="Attack")
+	bool bBlockMovementInputDuringAttack = true;
 
 	/** Number of starting AoE attack items */
 	UPROPERTY(EditAnywhere, Category="AoE")
@@ -184,7 +193,7 @@ protected:
 	bool bUsingMouse = false;
 
 	/** Last held move input */
-	FVector2D LastMoveInput;
+	FVector2D LastMoveInput = FVector2D::ZeroVector;
 
 	/** If true, the player is auto firing while stick aiming */
 	bool bAutoFireActive = false;
@@ -232,6 +241,21 @@ protected:
 
 	/** Last time attack input was accepted. */
 	float LastAttackInputTime = -1.0f;
+
+	/** Number of accepted attack inputs waiting behind the active attack animation. */
+	int32 QueuedAttackInputCount = 0;
+
+	/** Ground combo stage that will play when the next ground attack starts. */
+	int32 NextGroundAttackComboIndex = 0;
+
+	/** Ground combo stage currently playing, or INDEX_NONE for air attacks. */
+	int32 ActiveGroundAttackComboIndex = INDEX_NONE;
+
+	/** The attack montage currently owning the attack slot. */
+	TWeakObjectPtr<UAnimMontage> ActiveAttackMontage;
+
+	/** True until the active attack montage reaches its end callback. */
+	bool bAttackAnimationActive = false;
 
 	/** True if the most recent attack started while the character was falling. */
 	bool bLastAttackWasInAir = false;
@@ -440,8 +464,32 @@ protected:
 	/** Resets stick the aim autofire flag after the autofire timer has expired */
 	void ResetAutoFire();
 
+	/** Starts an attack immediately if an animation can be played. */
+	bool StartAttack();
+
+	/** Resets the ground combo so the next idle attack starts at stage one. */
+	void ResetGroundAttackCombo();
+
+	/** Advances the ground combo to the stage after the active stage. */
+	void AdvanceGroundAttackCombo();
+
+	/** True while an attack animation is active or blending out. */
+	bool IsAttackAnimationActive() const;
+
+	/** Handles the active attack montage finishing. */
+	void OnAttackMontageEnded(UAnimMontage* Montage, bool bInterrupted);
+
 	/** Plays the selected one-shot attack animation. */
-	void PlayAttackAnimation(bool bAirAttack);
+	bool PlayAttackAnimation(bool bAirAttack, int32 GroundAttackComboIndex);
+
+	/** Ground-space direction for the right side of the current camera view. */
+	FVector GetCameraScreenRightDirection() const;
+
+	/** Ground-space direction for the top side of the current camera view. */
+	FVector GetCameraScreenUpDirection() const;
+
+	/** Converts 2D movement input into a camera-aligned ground-space direction. */
+	FVector GetCameraRelativeMoveDirection(const FVector2D& MoveInput) const;
 
 	/** Returns true while an animation event is within the hold window. */
 	bool WasAnimEventRecent(float EventTime) const;
