@@ -7,6 +7,7 @@ CHARACTER_BLUEPRINT_PATHS = (
 )
 ATTACK_MONTAGE_ROW_NAME = "Attack"
 GROUND_ATTACK_COMBO_STAGE_COUNT = 5
+AIR_ATTACK_COMBO_STAGE_COUNT = 2
 
 
 def asset_path(value):
@@ -98,8 +99,13 @@ def main():
                 for index in range(GROUND_ATTACK_COMBO_STAGE_COUNT):
                     value = sequences[index] if index < len(sequences) else None
                     unreal.log(f"GroundAttack{index + 1}: {soft_asset_path(value)}")
+                air_sequences = list(row.get_editor_property("air_attack_sequences"))
+                unreal.log(f"AirAttackComboSlots: {len(air_sequences)}")
+                for index in range(AIR_ATTACK_COMBO_STAGE_COUNT):
+                    value = air_sequences[index] if index < len(air_sequences) else None
+                    unreal.log(f"AirAttack{index + 1}: {soft_asset_path(value)}")
             except Exception as exc:
-                unreal.log_warning(f"Could not inspect ground attack combo slots: {exc}")
+                unreal.log_warning(f"Could not inspect attack combo slots: {exc}")
         else:
             unreal.log_warning("Could not inspect Attack row values from this Unreal Python build.")
 

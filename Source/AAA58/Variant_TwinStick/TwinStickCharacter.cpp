@@ -24,6 +24,7 @@ namespace
 {
 const FName AttackMontageFallbackRowName(TEXT("Attack"));
 constexpr int32 GroundAttackComboStageCount = 5;
+constexpr int32 AirAttackComboStageCount = 2;
 
 FVector GetPlanarDirectionOrFallback(const FVector& Direction, const FVector& Fallback)
 {
@@ -78,13 +79,20 @@ UAnimSequenceBase* LoadGroundAttackSequence(const FTwinStickAttackMontageConfigR
 {
 	if (MontageConfig.GroundAttackSequences.IsValidIndex(GroundAttackComboIndex))
 	{
-		if (UAnimSequenceBase* ComboSequence = LoadAttackSequence(MontageConfig.GroundAttackSequences[GroundAttackComboIndex]))
-		{
-			return ComboSequence;
-		}
+		return LoadAttackSequence(MontageConfig.GroundAttackSequences[GroundAttackComboIndex]);
 	}
 
-	return LoadAttackSequence(MontageConfig.GroundAttackSequence);
+	return nullptr;
+}
+
+UAnimSequenceBase* LoadAirAttackSequence(const FTwinStickAttackMontageConfigRow& MontageConfig, int32 AirAttackComboIndex)
+{
+	if (MontageConfig.AirAttackSequences.IsValidIndex(AirAttackComboIndex))
+	{
+		return LoadAttackSequence(MontageConfig.AirAttackSequences[AirAttackComboIndex]);
+	}
+
+	return nullptr;
 }
 }
 
@@ -399,7 +407,7 @@ void ATwinStickCharacter::DoAttack()
 	}
 
 	LastAttackInputTime = GameTime;
-	StartAttack();
+	StartAttack(GetCharacterMovement() && GetCharacterMovement()->IsFalling());
 }
 
 void ATwinStickCharacter::DoAoEAttack()
@@ -632,7 +640,7 @@ void ATwinStickCharacter::ResetAutoFire()
 	bAutoFireActive = false;
 }
 
-bool ATwinStickCharacter::StartAttack()
+bool ATwinStickCharacter::StartAttack(bool bAirAttack)
 {
 	UWorld* World = GetWorld();
 	if (!World)
@@ -640,11 +648,16 @@ bool ATwinStickCharacter::StartAttack()
 		return false;
 	}
 
-	const bool bAirAttack = GetCharacterMovement() && GetCharacterMovement()->IsFalling();
-	const int32 GroundAttackComboIndex = bAirAttack ? INDEX_NONE : FMath::Clamp(NextGroundAttackComboIndex, 0, GroundAttackComboStageCount - 1);
-	if (!PlayAttackAnimation(bAirAttack, GroundAttackComboIndex))
+	const int32 AttackComboIndex = bAirAttack
+		? FMath::Clamp(NextAirAttackComboIndex, 0, AirAttackComboStageCount - 1)
+		: FMath::Clamp(NextGroundAttackComboIndex, 0, GroundAttackComboStageCount - 1);
+	if (!PlayAttackAnimation(bAirAttack, AttackComboIndex))
 	{
-		if (!bAirAttack)
+		if (bAirAttack)
+		{
+			ResetAirAttackCombo();
+		}
+		else
 		{
 			ResetGroundAttackCombo();
 		}
@@ -657,7 +670,8 @@ bool ATwinStickCharacter::StartAttack()
 		CurrentMoveInput = FVector2D::ZeroVector;
 	}
 
-	ActiveGroundAttackComboIndex = bAirAttack ? INDEX_NONE : GroundAttackComboIndex;
+	ActiveGroundAttackComboIndex = bAirAttack ? INDEX_NONE : AttackComboIndex;
+	ActiveAirAttackComboIndex = bAirAttack ? AttackComboIndex : INDEX_NONE;
 	bLastAttackWasInAir = bAirAttack;
 	LastAnimAttackTime = World->GetTimeSeconds();
 
@@ -675,6 +689,17 @@ void ATwinStickCharacter::AdvanceGroundAttackCombo()
 	NextGroundAttackComboIndex = (FMath::Clamp(SourceComboIndex, 0, GroundAttackComboStageCount - 1) + 1) % GroundAttackComboStageCount;
 }
 
+void ATwinStickCharacter::ResetAirAttackCombo()
+{
+	NextAirAttackComboIndex = 0;
+}
+
+void ATwinStickCharacter::AdvanceAirAttackCombo()
+{
+	const int32 SourceComboIndex = ActiveAirAttackComboIndex == INDEX_NONE ? NextAirAttackComboIndex : ActiveAirAttackComboIndex;
+	NextAirAttackComboIndex = (FMath::Clamp(SourceComboIndex, 0, AirAttackComboStageCount - 1) + 1) % AirAttackComboStageCount;
+}
+
 bool ATwinStickCharacter::IsAttackAnimationActive() const
 {
 	return bAttackAnimationActive;
@@ -688,14 +713,17 @@ void ATwinStickCharacter::OnAttackMontageEnded(UAnimMontage* Montage, bool bInte
 	}
 
 	const bool bEndedGroundAttack = ActiveGroundAttackComboIndex != INDEX_NONE;
+	const bool bEndedAirAttack = ActiveAirAttackComboIndex != INDEX_NONE;
 	ActiveAttackMontage.Reset();
 	bAttackAnimationActive = false;
 	ActiveGroundAttackComboIndex = INDEX_NONE;
+	ActiveAirAttackComboIndex = INDEX_NONE;
 
 	if (bInterrupted)
 	{
 		QueuedAttackInputCount = 0;
 		ResetGroundAttackCombo();
+		ResetAirAttackCombo();
 		return;
 	}
 
@@ -706,24 +734,31 @@ void ATwinStickCharacter::OnAttackMontageEnded(UAnimMontage* Montage, bool bInte
 		{
 			AdvanceGroundAttackCombo();
 		}
+		else if (bEndedAirAttack)
+		{
+			AdvanceAirAttackCombo();
+		}
 		else
 		{
 			ResetGroundAttackCombo();
+			ResetAirAttackCombo();
 		}
 
-		if (!StartAttack())
+		if (!StartAttack(bEndedAirAttack))
 		{
 			QueuedAttackInputCount = 0;
 			ResetGroundAttackCombo();
+			ResetAirAttackCombo();
 		}
 
 		return;
 	}
 
 	ResetGroundAttackCombo();
+	ResetAirAttackCombo();
 }
 
-bool ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack, int32 GroundAttackComboIndex)
+bool ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack, int32 AttackComboIndex)
 {
 	const FTwinStickAttackMontageConfigRow* MontageConfig = GetAttackMontageConfigRow(AttackMontageConfig);
 	const bool bUseTableConfig = MontageConfig != nullptr;
@@ -737,8 +772,8 @@ bool ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack, int32 GroundAttac
 	if (MontageConfig)
 	{
 		AttackAnimation = bAirAttack
-			? LoadAttackSequence(MontageConfig->AirAttackSequence)
-			: LoadGroundAttackSequence(*MontageConfig, FMath::Clamp(GroundAttackComboIndex, 0, GroundAttackComboStageCount - 1));
+			? LoadAirAttackSequence(*MontageConfig, FMath::Clamp(AttackComboIndex, 0, AirAttackComboStageCount - 1))
+			: LoadGroundAttackSequence(*MontageConfig, FMath::Clamp(AttackComboIndex, 0, GroundAttackComboStageCount - 1));
 		SlotName = MontageConfig->SlotName.IsNone() ? AttackSlotName : MontageConfig->SlotName;
 		BlendInTime = FMath::Max(0.0f, MontageConfig->BlendInTime);
 		BlendOutTime = FMath::Max(0.0f, MontageConfig->BlendOutTime);
@@ -756,8 +791,8 @@ bool ATwinStickCharacter::PlayAttackAnimation(bool bAirAttack, int32 GroundAttac
 	if (!AttackAnimation)
 	{
 		const FString AttackKind = bAirAttack
-			? FString(TEXT("air"))
-			: FString::Printf(TEXT("ground combo stage %d"), FMath::Clamp(GroundAttackComboIndex, 0, GroundAttackComboStageCount - 1) + 1);
+			? FString::Printf(TEXT("air combo stage %d"), FMath::Clamp(AttackComboIndex, 0, AirAttackComboStageCount - 1) + 1)
+			: FString::Printf(TEXT("ground combo stage %d"), FMath::Clamp(AttackComboIndex, 0, GroundAttackComboStageCount - 1) + 1);
 		UE_LOG(LogTwinStickAttackAnimation, Warning, TEXT("%s could not play %s attack animation because no sequence is configured. Table='%s', Row='%s'."),
 			*GetName(),
 			*AttackKind,

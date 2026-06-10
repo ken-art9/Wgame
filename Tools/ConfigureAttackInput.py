@@ -5,6 +5,7 @@ ATTACK_ACTION_PATH = "/Game/Variant_TwinStick/Input/Actions/IA_Action_Attack"
 ATTACK_MONTAGE_TABLE_PATH = "/Game/Variant_TwinStick/Data/DT_AttackMontageConfig"
 ATTACK_MONTAGE_ROW_NAME = "Attack"
 GROUND_ATTACK_COMBO_STAGE_COUNT = 5
+AIR_ATTACK_COMBO_STAGE_COUNT = 2
 ATTACK_BLEND_TIME = 0.6
 MAPPING_CONTEXT_PATHS = (
     "/Game/Variant_TwinStick/Input/IMC_TwinStick",
@@ -113,6 +114,7 @@ def ensure_default_attack_montage_row(table):
 
     row = row_type()
     normalize_ground_attack_sequences(row)
+    normalize_air_attack_sequences(row)
     row.set_editor_property("slot_name", "DefaultSlot")
     row.set_editor_property("blend_in_time", ATTACK_BLEND_TIME)
     row.set_editor_property("blend_out_time", ATTACK_BLEND_TIME)
@@ -179,6 +181,29 @@ def normalize_ground_attack_sequences(row):
         return False
 
 
+def normalize_air_attack_sequences(row):
+    try:
+        sequences = list(row.get_editor_property("air_attack_sequences"))
+    except Exception:
+        return False
+
+    original_count = len(sequences)
+    if original_count < AIR_ATTACK_COMBO_STAGE_COUNT:
+        sequences.extend(make_empty_attack_sequence_ref() for _ in range(AIR_ATTACK_COMBO_STAGE_COUNT - original_count))
+    elif original_count > AIR_ATTACK_COMBO_STAGE_COUNT:
+        sequences = sequences[:AIR_ATTACK_COMBO_STAGE_COUNT]
+
+    if len(sequences) == original_count:
+        return False
+
+    try:
+        row.set_editor_property("air_attack_sequences", sequences)
+        return True
+    except Exception as exc:
+        unreal.log_warning(f"Could not normalize air attack combo sequence slots: {exc}")
+        return False
+
+
 def set_row_property_if_changed(row, property_name, value):
     try:
         current_value = row.get_editor_property(property_name)
@@ -204,6 +229,7 @@ def set_row_property_if_changed(row, property_name, value):
 
 def normalize_attack_montage_row(row):
     changed = normalize_ground_attack_sequences(row)
+    changed = normalize_air_attack_sequences(row) or changed
     changed = set_row_property_if_changed(row, "blend_in_time", ATTACK_BLEND_TIME) or changed
     changed = set_row_property_if_changed(row, "blend_out_time", ATTACK_BLEND_TIME) or changed
     return changed
@@ -221,7 +247,8 @@ def ensure_existing_attack_montage_row(table):
     if not row:
         unreal.log_warning(
             "Attack montage row already exists, but this Unreal Python build could not read it for normalization. "
-            f"Ensure '{ATTACK_MONTAGE_ROW_NAME}' has {GROUND_ATTACK_COMBO_STAGE_COUNT} ground_attack_sequences entries."
+            f"Ensure '{ATTACK_MONTAGE_ROW_NAME}' has {GROUND_ATTACK_COMBO_STAGE_COUNT} ground_attack_sequences "
+            f"and {AIR_ATTACK_COMBO_STAGE_COUNT} air_attack_sequences entries."
         )
         return
 
@@ -233,7 +260,8 @@ def ensure_existing_attack_montage_row(table):
         mark_asset_changed(table)
         unreal.EditorAssetLibrary.save_loaded_asset(table, False)
         unreal.log(
-            f"Normalized '{ATTACK_MONTAGE_ROW_NAME}' to {GROUND_ATTACK_COMBO_STAGE_COUNT} ground attack combo sequence slots."
+            f"Normalized '{ATTACK_MONTAGE_ROW_NAME}' to {GROUND_ATTACK_COMBO_STAGE_COUNT} ground and "
+            f"{AIR_ATTACK_COMBO_STAGE_COUNT} air attack combo sequence slots."
         )
     except Exception as exc:
         unreal.log_warning(f"Could not update existing attack montage row combo slots: {exc}")

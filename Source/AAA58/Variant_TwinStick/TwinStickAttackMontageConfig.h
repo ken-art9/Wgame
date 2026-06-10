@@ -16,19 +16,16 @@ struct FTwinStickAttackMontageConfigRow : public FTableRowBase
 	FTwinStickAttackMontageConfigRow()
 	{
 		GroundAttackSequences.SetNum(5);
+		AirAttackSequences.SetNum(2);
 	}
 
 	/** Five-stage ground attack combo sequences. Each accepted ground attack input plays one stage. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Attack Montage")
 	TArray<TSoftObjectPtr<UAnimSequenceBase>> GroundAttackSequences;
 
-	/** Legacy fallback sequence used when the requested ground combo stage is not configured. */
+	/** Two-stage air attack combo sequences. Each accepted air attack input plays one stage. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Attack Montage")
-	TSoftObjectPtr<UAnimSequenceBase> GroundAttackSequence;
-
-	/** Sequence used for the air attack dynamic montage. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Attack Montage")
-	TSoftObjectPtr<UAnimSequenceBase> AirAttackSequence;
+	TArray<TSoftObjectPtr<UAnimSequenceBase>> AirAttackSequences;
 
 	/** Anim slot used for one-shot attack animations. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Attack Montage")

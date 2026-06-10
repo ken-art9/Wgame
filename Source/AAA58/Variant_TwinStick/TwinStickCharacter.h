@@ -251,6 +251,12 @@ protected:
 	/** Ground combo stage currently playing, or INDEX_NONE for air attacks. */
 	int32 ActiveGroundAttackComboIndex = INDEX_NONE;
 
+	/** Air combo stage that will play when the next air attack starts. */
+	int32 NextAirAttackComboIndex = 0;
+
+	/** Air combo stage currently playing, or INDEX_NONE for ground attacks. */
+	int32 ActiveAirAttackComboIndex = INDEX_NONE;
+
 	/** The attack montage currently owning the attack slot. */
 	TWeakObjectPtr<UAnimMontage> ActiveAttackMontage;
 
@@ -465,13 +471,19 @@ protected:
 	void ResetAutoFire();
 
 	/** Starts an attack immediately if an animation can be played. */
-	bool StartAttack();
+	bool StartAttack(bool bAirAttack);
 
 	/** Resets the ground combo so the next idle attack starts at stage one. */
 	void ResetGroundAttackCombo();
 
 	/** Advances the ground combo to the stage after the active stage. */
 	void AdvanceGroundAttackCombo();
+
+	/** Resets the air combo so the next idle air attack starts at stage one. */
+	void ResetAirAttackCombo();
+
+	/** Advances the air combo to the stage after the active stage. */
+	void AdvanceAirAttackCombo();
 
 	/** True while an attack animation is active or blending out. */
 	bool IsAttackAnimationActive() const;
@@ -480,7 +492,7 @@ protected:
 	void OnAttackMontageEnded(UAnimMontage* Montage, bool bInterrupted);
 
 	/** Plays the selected one-shot attack animation. */
-	bool PlayAttackAnimation(bool bAirAttack, int32 GroundAttackComboIndex);
+	bool PlayAttackAnimation(bool bAirAttack, int32 AttackComboIndex);
 
 	/** Ground-space direction for the right side of the current camera view. */
 	FVector GetCameraScreenRightDirection() const;
